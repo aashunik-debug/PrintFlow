@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: printflow_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: printflow
+      POSTGRES_PASSWORD: printflow_dev_pass
+      POSTGRES_DB: printflow_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - printflow_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U printflow -d printflow_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  printflow_pg_data:
