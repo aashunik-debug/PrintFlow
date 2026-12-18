@@ -1,0 +1,42 @@
+import cookie from "@fastify/cookie";
+import cors from "@fastify/cors";
+import helmet from "@fastify/helmet";
+import rateLimit from "@fastify/rate-limit";
+import { sql } from "drizzle-orm";
+import Fastify from "fastify";
+import { createDb } from "@printflow/db";
+import { env } from "./config/env.ts";
+import { authRoutes } from "./routes/auth.ts";
+
+declare module "fastify" {
+  interface FastifyInstance {
+    db: ReturnType<typeof createDb>["db"];
+  }
+}
+
+export async function buildApp() {
+  const app = Fastify({ logger: env.NODE_ENV === "development" });
+  const { db, pool } = createDb(env.DATABASE_URL);
+  app.decorate("db", db);
+
+  await app.register(helmet);
+  await app.register(cors, { origin: env.APP_URL, credentials: true });
+  await app.register(cookie);
+  await app.register(rateLimit, {
+    max: env.NODE_ENV === "test" ? 1000 : 120,
+    timeWindow: "1 minute",
+  });
+
+  app.get("/health", async () => {
+    await app.db.execute(sql`SELECT 1`);
+    return { status: "ok", db: "connected" };
+  });
+
+  await app.register(authRoutes);
+
+  app.addHook("onClose", async () => {
+    await pool.end();
+  });
+
+  return app;
+}
