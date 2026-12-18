@@ -1,4 +1,6 @@
+import { eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { users } from "@printflow/db";
 import { verifyAccessToken, verifyGuestCookie, type AuthContext, type UserRole } from "../lib/crypto.ts";
 
 declare module "fastify" {
@@ -8,25 +10,36 @@ declare module "fastify" {
 }
 
 export async function requireAuth(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+  let tokenCtx: AuthContext | null = null;
+
   const authHeader = req.headers.authorization;
   if (authHeader?.startsWith("Bearer ")) {
-    const ctx = await verifyAccessToken(authHeader.slice(7));
-    if (ctx) {
-      req.auth = ctx;
-      return;
-    }
+    tokenCtx = await verifyAccessToken(authHeader.slice(7));
   }
 
-  const guestCookie = req.cookies.pf_guest;
-  if (guestCookie) {
-    const ctx = await verifyGuestCookie(guestCookie);
-    if (ctx) {
-      req.auth = ctx;
-      return;
-    }
+  if (!tokenCtx && req.cookies.pf_guest) {
+    tokenCtx = await verifyGuestCookie(req.cookies.pf_guest);
   }
 
-  return reply.code(401).send({ error: "Authentication required" });
+  if (!tokenCtx) {
+    return reply.code(401).send({ error: "Authentication required" });
+  }
+
+  // Live PK lookup ensures suspended accounts and role changes take effect immediately
+  const dbUser = await req.server.db.query.users.findFirst({
+    where: eq(users.id, tokenCtx.userId),
+    columns: { id: true, role: true, isGuest: true, isActive: true },
+  });
+
+  if (!dbUser || !dbUser.isActive) {
+    return reply.code(401).send({ error: "Account suspended or inactive" });
+  }
+
+  req.auth = {
+    userId: dbUser.id,
+    role: dbUser.role,
+    isGuest: dbUser.isGuest,
+  };
 }
 
 export function requireRole(...allowedRoles: UserRole[]) {

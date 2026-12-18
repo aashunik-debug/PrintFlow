@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --watch src/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/auth.security.test.ts"
+    "test": "node --test --import ./tests/setup-env.ts tests/*.test.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

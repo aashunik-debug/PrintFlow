@@ -48,25 +48,49 @@ function cookieOptions(maxAgeSeconds: number) {
   };
 }
 
+function isPgUniqueViolation(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: string; cause?: { code?: string } };
+  return e.code === "23505" || e.cause?.code === "23505";
+}
+
+function authRateLimit(maxInProd: number) {
+  return {
+    rateLimit: {
+      max: env.NODE_ENV === "test" ? 1000 : maxInProd,
+      timeWindow: "1 minute",
+    },
+  };
+}
+
 export async function authRoutes(app: FastifyInstance): Promise<void> {
-  // POST /auth/register
-  app.post("/auth/register", async (req, reply) => {
+  // POST /auth/register (strict 5/min rate limit + 23505 concurrent signup guard)
+  app.post("/auth/register", { config: authRateLimit(5) }, async (req, reply) => {
     const parsed = registerSchema.safeParse(req.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: "Invalid input", details: parsed.error.flatten() });
     }
     const { name, email, password, role } = parsed.data;
-
-    const existing = await app.db.query.users.findFirst({ where: eq(users.email, email) });
-    if (existing) {
-      return reply.code(409).send({ error: "An account with this email already exists" });
-    }
-
     const passwordHash = await hashPassword(password);
-    const [created] = await app.db
-      .insert(users)
-      .values({ name, email, passwordHash, role, isGuest: false })
-      .returning({ id: users.id, name: users.name, email: users.email, role: users.role, isGuest: users.isGuest });
+
+    let created;
+    try {
+      [created] = await app.db
+        .insert(users)
+        .values({ name, email, passwordHash, role, isGuest: false })
+        .returning({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          role: users.role,
+          isGuest: users.isGuest,
+        });
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        return reply.code(409).send({ error: "An account with this email already exists" });
+      }
+      throw err;
+    }
 
     const refreshRaw = generateOpaqueToken(32);
     await app.db.insert(authTokens).values({
@@ -86,8 +110,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ user: created, accessToken });
   });
 
-  // POST /auth/login
-  app.post("/auth/login", async (req, reply) => {
+  // POST /auth/login (strict 10/min rate limit)
+  app.post("/auth/login", { config: authRateLimit(10) }, async (req, reply) => {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: "Invalid credentials" });
@@ -137,7 +161,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ user: guest });
   });
 
-  // POST /auth/refresh (Single-use refresh token rotation)
+  // POST /auth/refresh (Single-use rotation + full session-family revocation on replay theft)
   app.post("/auth/refresh", async (req, reply) => {
     const raw = req.cookies.pf_refresh;
     if (!raw) {
@@ -161,7 +185,33 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         )
         .returning({ userId: authTokens.userId });
 
-      if (!consumed) return null;
+      if (!consumed) {
+        // Check if this was a REPLAY of an already-used refresh token (cookie theft indicator)
+        const existing = await tx.query.authTokens.findFirst({
+          where: and(eq(authTokens.tokenHash, tokenHash), eq(authTokens.purpose, "REFRESH")),
+          columns: { userId: true, usedAt: true },
+        });
+        if (existing?.usedAt) {
+          await tx
+            .update(authTokens)
+            .set({ usedAt: now })
+            .where(
+              and(
+                eq(authTokens.userId, existing.userId),
+                eq(authTokens.purpose, "REFRESH"),
+                isNull(authTokens.usedAt),
+              ),
+            );
+          await tx.insert(auditLogs).values({
+            actorId: existing.userId,
+            action: "REFRESH_TOKEN_REPLAY_DETECTED",
+            targetType: "USER",
+            targetId: existing.userId,
+            ipAddress: req.ip,
+          });
+        }
+        return null;
+      }
 
       const user = await tx.query.users.findFirst({ where: eq(users.id, consumed.userId) });
       if (!user || !user.isActive) return null;
@@ -206,8 +256,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true });
   });
 
-  // POST /auth/forgot-password (Bug 04 Fix: server-bound SHA-256 token, no user enumeration)
-  app.post("/auth/forgot-password", async (req, reply) => {
+  // POST /auth/forgot-password (5/min limit + invalidates prior unused reset tokens)
+  app.post("/auth/forgot-password", { config: authRateLimit(5) }, async (req, reply) => {
     const parsed = forgotSchema.safeParse(req.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: "Valid email required" });
@@ -216,11 +266,26 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const user = await app.db.query.users.findFirst({ where: eq(users.email, parsed.data.email) });
     if (user && user.isActive && !user.isGuest) {
       const rawToken = generateOpaqueToken(32);
-      await app.db.insert(authTokens).values({
-        userId: user.id,
-        tokenHash: sha256(rawToken),
-        purpose: "PASSWORD_RESET",
-        expiresAt: new Date(Date.now() + RESET_TTL_MS),
+      const now = new Date();
+
+      await app.db.transaction(async (tx) => {
+        await tx
+          .update(authTokens)
+          .set({ usedAt: now })
+          .where(
+            and(
+              eq(authTokens.userId, user.id),
+              eq(authTokens.purpose, "PASSWORD_RESET"),
+              isNull(authTokens.usedAt),
+            ),
+          );
+
+        await tx.insert(authTokens).values({
+          userId: user.id,
+          tokenHash: sha256(rawToken),
+          purpose: "PASSWORD_RESET",
+          expiresAt: new Date(Date.now() + RESET_TTL_MS),
+        });
       });
 
       const resetUrl = `${env.APP_URL}/reset-password?token=${rawToken}`;
@@ -234,8 +299,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ message: "If that email is registered, a reset link has been sent." });
   });
 
-  // POST /auth/reset-password (Bug 04 Fix: ignores any client userId, atomic single-use lock + revokes all sessions)
-  app.post("/auth/reset-password", async (req, reply) => {
+  // POST /auth/reset-password (5/min limit + Bug 04 atomic single-use lock + revokes all sessions)
+  app.post("/auth/reset-password", { config: authRateLimit(5) }, async (req, reply) => {
     const parsed = resetSchema.safeParse(req.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: "Invalid token or password (min 8 chars)" });
@@ -266,7 +331,6 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         .set({ passwordHash: newHash, updatedAt: now })
         .where(eq(users.id, consumed.userId));
 
-      // Invalidate all active refresh sessions for this user
       await tx
         .update(authTokens)
         .set({ usedAt: now })
@@ -307,7 +371,6 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ user });
   });
 
-  // RBAC Verification Routes
   app.get("/admin/ping", { preHandler: [requireAuth, requireRole("SUPER_ADMIN")] }, async () => {
     return { scope: "SUPER_ADMIN", ok: true };
   });

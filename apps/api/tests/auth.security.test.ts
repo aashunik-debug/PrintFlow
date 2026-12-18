@@ -5,7 +5,7 @@ import { authTokens, users } from "@printflow/db";
 import { buildApp } from "../src/app.ts";
 import { generateOpaqueToken, sha256 } from "../src/lib/crypto.ts";
 
-describe("Step 3 Auth, Guest Sessions & RBAC Security Suite", () => {
+describe("Step 3 Hardened Auth, Guest Sessions & RBAC Security Suite", () => {
   let app: Awaited<ReturnType<typeof buildApp>>;
   const testEmail = `student_${Date.now()}@printflow.test`;
   const shopEmail = `shop_${Date.now()}@printflow.test`;
@@ -14,7 +14,6 @@ describe("Step 3 Auth, Guest Sessions & RBAC Security Suite", () => {
   let refreshCookieHeader = "";
 
   before(async () => {
-    process.env.NODE_ENV = "test";
     app = await buildApp();
   });
 
@@ -71,6 +70,15 @@ describe("Step 3 Auth, Guest Sessions & RBAC Security Suite", () => {
     assert.equal(me.statusCode, 200);
     assert.equal(me.json().user.email, testEmail);
     assert.equal(me.json().user.passwordHash, undefined);
+  });
+
+  it("returns 409 Conflict cleanly on duplicate registration (never 500)", async () => {
+    const dup = await app.inject({
+      method: "POST",
+      url: "/auth/register",
+      payload: { name: "Duplicate Student", email: testEmail, password: "Password123!" },
+    });
+    assert.equal(dup.statusCode, 409);
   });
 
   it("creates signed HttpOnly guest session and blocks guest from admin routes", async () => {
@@ -141,21 +149,31 @@ describe("Step 3 Auth, Guest Sessions & RBAC Security Suite", () => {
     assert.equal(shopOnAdmin.statusCode, 403);
   });
 
-  it("rotates refresh token and rejects replay of an already-used refresh token", async () => {
+  it("rotates refresh token and revokes entire session family on replay theft", async () => {
     const first = await app.inject({
       method: "POST",
       url: "/auth/refresh",
       headers: { cookie: refreshCookieHeader },
     });
     assert.equal(first.statusCode, 200);
-    assert.ok(first.json().accessToken);
+    const secondCookie = String(first.headers["set-cookie"] ?? "").split(";")[0];
+    assert.ok(secondCookie.includes("pf_refresh="));
 
+    // Attacker replays the OLD cookie -> 401 + revokes the NEW cookie too!
     const replay = await app.inject({
       method: "POST",
       url: "/auth/refresh",
       headers: { cookie: refreshCookieHeader },
     });
     assert.equal(replay.statusCode, 401);
+
+    // The newly rotated cookie must now ALSO be revoked!
+    const afterTheft = await app.inject({
+      method: "POST",
+      url: "/auth/refresh",
+      headers: { cookie: secondCookie },
+    });
+    assert.equal(afterTheft.statusCode, 401);
   });
 
   it("Bug 04 defense: password reset is strictly single-use, ignores forged userId, and invalidates old password", async () => {
@@ -198,5 +216,23 @@ describe("Step 3 Auth, Guest Sessions & RBAC Security Suite", () => {
       payload: { email: testEmail, password: "NewStrongPassword99!" },
     });
     assert.equal(newLogin.statusCode, 200);
+  });
+
+  it("immediately blocks a suspended user even with a valid unexpired JWT", async () => {
+    await app.db.update(users).set({ isActive: false }).where(eq(users.id, customerId));
+
+    const blocked = await app.inject({
+      method: "GET",
+      url: "/auth/me",
+      headers: { authorization: `Bearer ${customerToken}` },
+    });
+    assert.equal(blocked.statusCode, 401);
+
+    // Restore for cleanup clarity
+    await app.db.update(users).set({ isActive: true }).where(eq(users.id, customerId));
+  });
+
+  it("runs cleanly under NODE_ENV=test preload", () => {
+    assert.equal(process.env.NODE_ENV, "test");
   });
 });
