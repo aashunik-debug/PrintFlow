@@ -5,3 +5,4 @@
 .next/
 dist/
 *.log
+.local-storage/

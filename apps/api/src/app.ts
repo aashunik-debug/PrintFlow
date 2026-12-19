@@ -6,7 +6,9 @@ import { sql } from "drizzle-orm";
 import Fastify from "fastify";
 import { createDb } from "@printflow/db";
 import { env } from "./config/env.ts";
+import { stopQueue } from "./lib/queue.ts";
 import { authRoutes } from "./routes/auth.ts";
+import { documentRoutes } from "./routes/documents.ts";
 import { shopRoutes } from "./routes/shops.ts";
 
 declare module "fastify" {
@@ -35,8 +37,10 @@ export async function buildApp() {
 
   await app.register(authRoutes);
   await app.register(shopRoutes);
+  await app.register(documentRoutes);
 
   app.addHook("onClose", async () => {
+    await stopQueue();
     await pool.end();
   });
 
