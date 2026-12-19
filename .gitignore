@@ -6,3 +6,6 @@
 dist/
 *.log
 .local-storage/
+
+apps/print-agent/bin/
+apps/print-agent/obj/

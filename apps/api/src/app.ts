@@ -8,6 +8,7 @@ import { createDb } from "@printflow/db";
 import { env } from "./config/env.ts";
 import { reconcileStaleOrders } from "./lib/orderState.ts";
 import { stopQueue } from "./lib/queue.ts";
+import { agentRoutes } from "./routes/agent.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { documentRoutes } from "./routes/documents.ts";
 import { orderRoutes } from "./routes/orders.ts";
@@ -41,8 +42,8 @@ export async function buildApp() {
   await app.register(shopRoutes);
   await app.register(documentRoutes);
   await app.register(orderRoutes);
+  await app.register(agentRoutes);
 
-  // Layer 3: 60-second background payment reconciliation loop (disabled in unit tests)
   let reconcileTimer: NodeJS.Timeout | null = null;
   if (env.NODE_ENV !== "test") {
     reconcileTimer = setInterval(() => {
