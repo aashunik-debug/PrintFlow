@@ -7,6 +7,7 @@ import Fastify from "fastify";
 import { createDb } from "@printflow/db";
 import { env } from "./config/env.ts";
 import { authRoutes } from "./routes/auth.ts";
+import { shopRoutes } from "./routes/shops.ts";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -33,6 +34,7 @@ export async function buildApp() {
   });
 
   await app.register(authRoutes);
+  await app.register(shopRoutes);
 
   app.addHook("onClose", async () => {
     await pool.end();
