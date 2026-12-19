@@ -6,9 +6,11 @@ import { sql } from "drizzle-orm";
 import Fastify from "fastify";
 import { createDb } from "@printflow/db";
 import { env } from "./config/env.ts";
+import { reconcileStaleOrders } from "./lib/orderState.ts";
 import { stopQueue } from "./lib/queue.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { documentRoutes } from "./routes/documents.ts";
+import { orderRoutes } from "./routes/orders.ts";
 import { shopRoutes } from "./routes/shops.ts";
 
 declare module "fastify" {
@@ -38,8 +40,21 @@ export async function buildApp() {
   await app.register(authRoutes);
   await app.register(shopRoutes);
   await app.register(documentRoutes);
+  await app.register(orderRoutes);
+
+  // Layer 3: 60-second background payment reconciliation loop (disabled in unit tests)
+  let reconcileTimer: NodeJS.Timeout | null = null;
+  if (env.NODE_ENV !== "test") {
+    reconcileTimer = setInterval(() => {
+      reconcileStaleOrders(app.db, { minAgeSeconds: 60 }).catch((err) => {
+        app.log.error(err, "Payment reconciliation tick failed");
+      });
+    }, 60_000);
+    reconcileTimer.unref();
+  }
 
   app.addHook("onClose", async () => {
+    if (reconcileTimer) clearInterval(reconcileTimer);
     await stopQueue();
     await pool.end();
   });
