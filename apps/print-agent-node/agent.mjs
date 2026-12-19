@@ -146,7 +146,12 @@ function secureDelete(filePath) {
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 async function downloadAndSpool(job) {
+  if (!UUID_RE.test(String(job.jobId || ""))) {
+    throw new Error("Rejected invalid non-UUID jobId");
+  }
   const safeFile = path.join(SPOOL_DIR, `${job.jobId}.pdf`);
   try {
     const res = await fetch(job.downloadUrl, { signal: AbortSignal.timeout(20_000) });
@@ -158,15 +163,23 @@ async function downloadAndSpool(job) {
     fs.writeFileSync(safeFile, bytes);
 
     if (process.platform === "win32") {
+      // Pass file path and printer name strictly via environment variables — zero command-injection surface
       await execFileAsync(
         "powershell.exe",
         [
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          `Start-Process -FilePath '${safeFile.replace(/'/g, "''")}' -Verb PrintTo -ArgumentList '"${job.osPrinterName.replace(/"/g, "")}"' -WindowStyle Hidden`,
+          "Start-Process -FilePath $env:PF_FILE -Verb PrintTo -ArgumentList $env:PF_PRINTER_ARG -WindowStyle Hidden",
         ],
-        { timeout: 30_000 },
+        {
+          timeout: 30_000,
+          env: {
+            ...process.env,
+            PF_FILE: safeFile,
+            PF_PRINTER_ARG: '"' + String(job.osPrinterName || "").replace(/"/g, "") + '"',
+          },
+        },
       );
     }
   } finally {

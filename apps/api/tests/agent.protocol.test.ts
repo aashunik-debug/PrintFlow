@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { eq } from "drizzle-orm";
 import { PDFDocument } from "pdf-lib";
-import { orders, printers, users } from "@printflow/db";
+import { orders, printers, printJobs, users } from "@printflow/db";
 import { buildApp } from "../src/app.ts";
 import { computeCheckoutSignature } from "../src/lib/razorpay.ts";
 
@@ -287,6 +287,53 @@ describe("Step 7 Print Agent Pairing, Heartbeat, SKIP LOCKED Dispatch & Revocati
       payload: { status: "ERROR", errorMessage: "Late error" },
     });
     assert.equal(dup.statusCode, 409);
+  });
+
+  it("recovers a DOWNLOADING print job abandoned > 3 minutes (shop PC power-cut resilience)", async () => {
+    const create = await app.inject({
+      method: "POST",
+      url: "/orders",
+      headers: { authorization: `Bearer ${customerToken}`, "idempotency-key": `idem-pwr-${suffix}` },
+      payload: {
+        shopId: shopAId,
+        printerId: printerAId,
+        documentId: docId,
+        printConfig: { colorMode: "BW", duplex: false, copies: 1, paperSize: "A4", pageRange: "1" },
+      },
+    });
+    const { order, checkout } = create.json();
+    const payId = `pay_pwr_${suffix}`;
+    await app.inject({
+      method: "POST",
+      url: `/orders/${order.id}/verify-payment`,
+      headers: { authorization: `Bearer ${customerToken}` },
+      payload: {
+        razorpayOrderId: checkout.gatewayOrderId,
+        razorpayPaymentId: payId,
+        razorpaySignature: computeCheckoutSignature(checkout.gatewayOrderId, payId),
+      },
+    });
+
+    // Claim once -> DOWNLOADING
+    const firstPoll = await app.inject({
+      method: "GET",
+      url: "/agent/jobs/next",
+      headers: { "x-agent-key": agentAKey },
+    });
+    const firstJobId = firstPoll.json().job.jobId;
+
+    // Simulate power cut 5 minutes ago
+    const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000);
+    await app.db.update(printJobs).set({ agentAckAt: fiveMinAgo }).where(eq(printJobs.id, firstJobId));
+
+    // Next poll must auto-recover and re-claim the same job cleanly
+    const secondPoll = await app.inject({
+      method: "GET",
+      url: "/agent/jobs/next",
+      headers: { "x-agent-key": agentAKey },
+    });
+    assert.equal(secondPoll.statusCode, 200);
+    assert.equal(secondPoll.json().job?.jobId, firstJobId);
   });
 
   it("immediately cuts off a revoked agent pairing with 401 Unauthorized", async () => {

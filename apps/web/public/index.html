@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PrintFlow — Smart Digital Printing Platform</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="brand-dot"></span> PrintFlow <span class="badge">PWA</span></div>
+    <nav>
+      <button class="tab-btn active" data-tab="customer">Customer PWA</button>
+      <button class="tab-btn" data-tab="shopkeeper">Shopkeeper</button>
+      <button class="tab-btn" data-tab="admin">Super Admin</button>
+    </nav>
+    <div class="auth-bar" id="authBar">
+      <span class="muted">Not signed in</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- Shared Auth Panel -->
+    <section class="card" id="authCard">
+      <h2>Account & Session <span class="muted">API: <code id="apiOriginLabel">http://localhost:4000</code></span></h2>
+      <div class="grid-2">
+        <form id="loginForm" class="form-row">
+          <label>Sign In (Customer / Shopkeeper / Super Admin)</label>
+          <div class="form-inline">
+            <input name="email" type="email" placeholder="Email" required />
+            <input name="password" type="password" placeholder="Password" required />
+            <button class="btn" type="submit">Sign In</button>
+          </div>
+        </form>
+        <form id="registerForm" class="form-row">
+          <label>New Account or Instant Guest</label>
+          <div class="form-inline">
+            <input name="name" placeholder="Full Name" required />
+            <input name="email" type="email" placeholder="Email" required />
+            <input name="password" type="password" placeholder="Min 8 chars" required />
+            <button class="btn secondary" type="submit">Register</button>
+            <button class="btn success" type="button" id="guestBtn">Continue as Guest</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- 1. CUSTOMER PWA -->
+    <section id="tab-customer" class="grid-2">
+      <div class="card">
+        <h2>1. Find Nearby Print Shop (PostGIS)</h2>
+        <div class="form-inline">
+          <input id="nearLat" type="number" step="0.0001" value="18.5204" style="max-width:130px" />
+          <input id="nearLng" type="number" step="0.0001" value="73.8567" style="max-width:130px" />
+          <button class="btn" id="findNearbyBtn">Search Pune Shops</button>
+        </div>
+        <div class="form-inline">
+          <input id="qrSlugInput" placeholder="Or enter shop QR slug (e.g. fc-road-print-...)" />
+          <button class="btn secondary" id="resolveQrBtn">Resolve QR</button>
+        </div>
+        <div class="list" id="nearbyShopsList"></div>
+      </div>
+
+      <div class="card">
+        <h2>2. Upload PDF / Image & Configure Print</h2>
+        <div class="form-row">
+          <label>Selected Shop & Printer</label>
+          <div class="form-inline">
+            <input id="selectedShopId" placeholder="Shop ID (pick from left)" readonly />
+            <select id="selectedPrinterId"><option value="">Select printer...</option></select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>Upload PDF, PNG, or JPG (max 25 MB)</label>
+          <div class="form-inline">
+            <input id="docFileInput" type="file" accept=".pdf,.png,.jpg,.jpeg" />
+            <button class="btn" id="uploadDocBtn" type="button">Upload & Verify</button>
+          </div>
+          <div class="muted" id="uploadedDocStatus">No document uploaded yet.</div>
+        </div>
+        <div class="grid-2">
+          <div class="form-row">
+            <label>Color Mode</label>
+            <select id="cfgColor"><option value="BW">Black & White</option><option value="COLOR">Color</option></select>
+          </div>
+          <div class="form-row">
+            <label>Duplex</label>
+            <select id="cfgDuplex"><option value="false">Single-Sided</option><option value="true">Double-Sided</option></select>
+          </div>
+          <div class="form-row">
+            <label>Copies</label>
+            <input id="cfgCopies" type="number" min="1" max="500" value="1" />
+          </div>
+          <div class="form-row">
+            <label>Page Range</label>
+            <input id="cfgRange" value="ALL" />
+          </div>
+        </div>
+        <button class="btn success" id="placeOrderBtn" type="button">Create Idempotent Order</button>
+      </div>
+
+      <div class="card" style="grid-column: 1 / -1">
+        <h2>My Orders & Private 4-Digit Pickup PINs <button class="btn secondary" id="refreshCustBtn">Refresh</button></h2>
+        <div class="list" id="customerOrdersList"></div>
+      </div>
+    </section>
+
+    <!-- 2. SHOPKEEPER DASHBOARD -->
+    <section id="tab-shopkeeper" class="grid-2 hidden">
+      <div class="card">
+        <h2>Onboard Print Shop</h2>
+        <form id="createShopForm" class="form-row">
+          <input name="name" placeholder="Shop Name (e.g. FC Road Express Print)" required />
+          <input name="address" placeholder="Full Address" required />
+          <div class="form-inline">
+            <input name="city" value="Pune" required />
+            <input name="latitude" type="number" step="0.0001" value="18.5204" required />
+            <input name="longitude" type="number" step="0.0001" value="73.8567" required />
+          </div>
+          <button class="btn" type="submit">Register Shop for Approval</button>
+        </form>
+        <h2>My Shops & Agent Pairing <button class="btn secondary" id="refreshShopBtn">Refresh</button></h2>
+        <div class="list" id="shopkeeperShopsList"></div>
+      </div>
+
+      <div class="card">
+        <h2>Incoming Print Queue & Pickup PIN Counter</h2>
+        <p class="muted">Customer 4-digit Pickup PINs are never shown here—ask the customer at pickup to mark COLLECTED.</p>
+        <div class="list" id="shopkeeperOrdersList"></div>
+      </div>
+    </section>
+
+    <!-- 3. SUPER ADMIN DASHBOARD -->
+    <section id="tab-admin" class="hidden" style="display:grid; gap:1.25rem">
+      <div class="grid-4" id="adminKpis"></div>
+      <div class="grid-2">
+        <div class="card">
+          <h2>Shop Approvals & Governance
+            <span class="form-inline">
+              <button class="btn warning" id="reconcileBtn">Run Layer-3 Reconcile</button>
+              <button class="btn secondary" id="refreshAdminBtn">Refresh</button>
+            </span>
+          </h2>
+          <div class="list" id="adminShopsList"></div>
+        </div>
+        <div class="card">
+          <h2>Immutable Security & Payment Audit Log</h2>
+          <div class="list" id="adminAuditList"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

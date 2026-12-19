@@ -237,6 +237,26 @@ export async function agentRoutes(app: FastifyInstance) {
     const { shopId } = req.agent!;
 
     const claimed = await app.db.transaction(async (tx) => {
+      // Recover any DOWNLOADING job abandoned > 3 minutes (e.g. shop PC power cut before spooling)
+      const staleCutoff = new Date(Date.now() - 3 * 60 * 1000);
+      await tx.execute(sql`
+        WITH recovered AS (
+          UPDATE print_jobs pj
+          SET status = 'DISPATCHED', agent_ack_at = NULL
+          FROM orders o
+          WHERE pj.order_id = o.id
+            AND o.shop_id = ${shopId}
+            AND pj.status = 'DOWNLOADING'
+            AND pj.agent_ack_at IS NOT NULL
+            AND pj.agent_ack_at <= ${staleCutoff}
+          RETURNING pj.order_id
+        )
+        UPDATE orders
+        SET status = 'QUEUED', updated_at = NOW()
+        WHERE id IN (SELECT order_id FROM recovered)
+          AND status = 'PRINTING'
+      `);
+
       const res = await tx.execute(sql`
         SELECT pj.id AS job_id,
                pj.order_id,
