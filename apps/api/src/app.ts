@@ -9,6 +9,7 @@ import { env } from "./config/env.ts";
 import { reconcileStaleOrders } from "./lib/orderState.ts";
 import { stopQueue } from "./lib/queue.ts";
 import { realtimeBus } from "./lib/realtime.ts";
+import { adminControlRoutes } from "./routes/adminControl.ts";
 import { agentRoutes } from "./routes/agent.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { dashboardRoutes } from "./routes/dashboards.ts";
@@ -54,6 +55,7 @@ export async function buildApp() {
   await app.register(printEngineRoutes);
   await app.register(customerLoopRoutes);
   await app.register(shopOpsRoutes);
+  await app.register(adminControlRoutes);
 
   let reconcileTimer: NodeJS.Timeout | null = null;
   if (env.NODE_ENV !== "test") {

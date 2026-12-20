@@ -360,7 +360,7 @@ export async function shopRoutes(app: FastifyInstance): Promise<void> {
           ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326)::geography,
           ${radiusMeters}
         )
-      ORDER BY "distanceMeters" ASC
+      ORDER BY "distanceMeters" ASC, s.created_at DESC
       LIMIT ${limit}
     `);
 
