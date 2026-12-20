@@ -8,10 +8,12 @@ import { createDb } from "@printflow/db";
 import { env } from "./config/env.ts";
 import { reconcileStaleOrders } from "./lib/orderState.ts";
 import { stopQueue } from "./lib/queue.ts";
+import { realtimeBus } from "./lib/realtime.ts";
 import { agentRoutes } from "./routes/agent.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { dashboardRoutes } from "./routes/dashboards.ts";
 import { documentRoutes } from "./routes/documents.ts";
+import { eventRoutes } from "./routes/events.ts";
 import { orderRoutes } from "./routes/orders.ts";
 import { shopRoutes } from "./routes/shops.ts";
 
@@ -45,6 +47,7 @@ export async function buildApp() {
   await app.register(orderRoutes);
   await app.register(agentRoutes);
   await app.register(dashboardRoutes);
+  await app.register(eventRoutes);
 
   let reconcileTimer: NodeJS.Timeout | null = null;
   if (env.NODE_ENV !== "test") {
@@ -58,6 +61,7 @@ export async function buildApp() {
 
   app.addHook("onClose", async () => {
     if (reconcileTimer) clearInterval(reconcileTimer);
+    realtimeBus.closeAllStreams();
     await stopQueue();
     await pool.end();
   });

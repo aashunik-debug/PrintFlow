@@ -8,6 +8,13 @@
       "when": 1797614083307,
       "tag": "0000_jittery_the_renegades",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797769796963,
+      "tag": "0001_true_husk",
+      "breakpoints": true
     }
   ]
 }

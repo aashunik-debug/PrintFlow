@@ -354,3 +354,158 @@ export const auditLogs = pgTable(
   },
   (t) => [index("idx_audit_logs_target").on(t.targetType, t.targetId)],
 );
+
+// ============================================================================
+// Step 11 Schema v2: Dynamic Platform Settings, Wallet Ledger, Support Tickets,
+// In-App Notifications, and Hardware Printer Alerts (Strictly Additive / Bug-05 Safe)
+// ============================================================================
+
+export const walletEntryTypeEnum = pgEnum("wallet_entry_type", [
+  "REFUND_CREDIT",
+  "PROMO_CREDIT",
+  "ORDER_DEBIT",
+  "ADMIN_ADJUSTMENT",
+]);
+
+export const ticketCategoryEnum = pgEnum("ticket_category", [
+  "PAYMENT_DISPUTE",
+  "PRINT_QUALITY",
+  "REFUND_REQUEST",
+  "PRINTER_ISSUE",
+  "OTHER",
+]);
+
+export const ticketStatusEnum = pgEnum("ticket_status", [
+  "OPEN",
+  "IN_PROGRESS",
+  "RESOLVED",
+  "CLOSED",
+]);
+
+export const alertSeverityEnum = pgEnum("alert_severity", [
+  "INFO",
+  "WARNING",
+  "CRITICAL",
+]);
+
+export const platformSettings = pgTable(
+  "platform_settings",
+  {
+    id: text("id").primaryKey().default("global"),
+    defaultCommissionBps: integer("default_commission_bps").notNull().default(500),
+    minOrderPaise: integer("min_order_paise").notNull().default(100),
+    shopSubscriptionMonthlyPaise: integer("shop_subscription_monthly_paise")
+      .notNull()
+      .default(0),
+    walletEnabled: boolean("wallet_enabled").notNull().default(true),
+    autoRefundToWalletMaxPaise: integer("auto_refund_to_wallet_max_paise")
+      .notNull()
+      .default(10000),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    check(
+      "chk_platform_commission_bps",
+      sql`${t.defaultCommissionBps} >= 0 AND ${t.defaultCommissionBps} <= 5000`,
+    ),
+    check("chk_platform_min_order_paise", sql`${t.minOrderPaise} >= 0`),
+    check(
+      "chk_platform_subscription_paise",
+      sql`${t.shopSubscriptionMonthlyPaise} >= 0`,
+    ),
+    check(
+      "chk_platform_auto_wallet_max_paise",
+      sql`${t.autoRefundToWalletMaxPaise} >= 0`,
+    ),
+  ],
+);
+
+export const walletLedger = pgTable(
+  "wallet_ledger",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    orderId: uuid("order_id").references(() => orders.id, { onDelete: "restrict" }),
+    type: walletEntryTypeEnum("type").notNull(),
+    amountPaise: integer("amount_paise").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("uq_wallet_user_idempotency").on(t.userId, t.idempotencyKey),
+    index("idx_wallet_user_created").on(t.userId, t.createdAt),
+    check("chk_wallet_amount_nonzero", sql`${t.amountPaise} <> 0`),
+  ],
+);
+
+export const supportTickets = pgTable(
+  "support_tickets",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    ticketCode: text("ticket_code").notNull().unique(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    orderId: uuid("order_id").references(() => orders.id, { onDelete: "set null" }),
+    shopId: uuid("shop_id").references(() => shops.id, { onDelete: "set null" }),
+    category: ticketCategoryEnum("category").notNull(),
+    status: ticketStatusEnum("status").notNull().default("OPEN"),
+    subject: text("subject").notNull(),
+    description: text("description").notNull(),
+    resolutionNote: text("resolution_note"),
+    resolvedBy: uuid("resolved_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("idx_tickets_user_created").on(t.userId, t.createdAt),
+    index("idx_tickets_status_created").on(t.status, t.createdAt),
+    index("idx_tickets_shop_status").on(t.shopId, t.status),
+  ],
+);
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    dataJson: jsonb("data_json").notNull().default({}),
+    isRead: boolean("is_read").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index("idx_notifications_user_read_created").on(t.userId, t.isRead, t.createdAt),
+  ],
+);
+
+export const printerAlerts = pgTable(
+  "printer_alerts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    shopId: uuid("shop_id")
+      .notNull()
+      .references(() => shops.id, { onDelete: "cascade" }),
+    printerId: uuid("printer_id")
+      .notNull()
+      .references(() => printers.id, { onDelete: "cascade" }),
+    severity: alertSeverityEnum("severity").notNull().default("WARNING"),
+    code: text("code").notNull(),
+    message: text("message").notNull(),
+    isResolved: boolean("is_resolved").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("idx_printer_alerts_shop_resolved").on(t.shopId, t.isResolved, t.createdAt),
+  ],
+);
