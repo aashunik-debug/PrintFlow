@@ -15,6 +15,7 @@ import { dashboardRoutes } from "./routes/dashboards.ts";
 import { documentRoutes } from "./routes/documents.ts";
 import { eventRoutes } from "./routes/events.ts";
 import { orderRoutes } from "./routes/orders.ts";
+import { printEngineRoutes } from "./routes/printEngine.ts";
 import { shopRoutes } from "./routes/shops.ts";
 
 declare module "fastify" {
@@ -48,6 +49,7 @@ export async function buildApp() {
   await app.register(agentRoutes);
   await app.register(dashboardRoutes);
   await app.register(eventRoutes);
+  await app.register(printEngineRoutes);
 
   let reconcileTimer: NodeJS.Timeout | null = null;
   if (env.NODE_ENV !== "test") {

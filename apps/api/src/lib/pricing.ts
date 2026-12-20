@@ -5,6 +5,8 @@ export const printConfigSchema = z.object({
   duplex: z.boolean(),
   copies: z.number().int().min(1).max(500),
   paperSize: z.enum(["A4", "A3", "A2", "A1"]).default("A4"),
+  orientation: z.enum(["PORTRAIT", "LANDSCAPE"]).default("PORTRAIT"),
+  pagesPerSheet: z.union([z.literal(1), z.literal(2), z.literal(4)]).default(1),
   pageRange: z.string().trim().min(1).max(80).default("ALL"),
 });
 
@@ -22,10 +24,16 @@ export interface PrinterPricing {
   bwDuplexPaise?: number;
   colorSinglePaise?: number;
   colorDuplexPaise?: number;
+  paperSizeMultipliers?: Partial<Record<"A4" | "A3" | "A2" | "A1", number>>;
 }
 
 export interface PriceCalculation {
   selectedPages: number;
+  pagesPerSheet: 1 | 2 | 4;
+  orientation: "PORTRAIT" | "LANDSCAPE";
+  paperSize: "A4" | "A3" | "A2" | "A1";
+  paperSizeMultiplier: number;
+  impressionSidesPerCopy: number;
   sheetsPerCopy: number;
   totalPagesPrinted: number;
   totalSheets: number;
@@ -35,6 +43,13 @@ export interface PriceCalculation {
   platformFeePaise: number;
   shopNetPaise: number;
 }
+
+const DEFAULT_PAPER_SIZE_MULTIPLIERS: Record<"A4" | "A3" | "A2" | "A1", number> = {
+  A4: 1,
+  A3: 2,
+  A2: 4,
+  A1: 8,
+};
 
 export function parsePageRange(pageRange: string, maxPages: number): number[] {
   const trimmed = pageRange.trim().toUpperCase();
@@ -92,12 +107,15 @@ export function calculateOrderPrice(params: {
   commissionBps: number;
 }): PriceCalculation {
   const { docPageCount, config, capabilities, pricing, commissionBps } = params;
+  const orientation = config.orientation ?? "PORTRAIT";
+  const pagesPerSheet = config.pagesPerSheet ?? 1;
+  const paperSize = config.paperSize ?? "A4";
 
   if (!Number.isInteger(docPageCount) || docPageCount < 1) {
     throw new Error("Document page count must be at least 1");
   }
-  if (!capabilities.paperSizes.includes(config.paperSize)) {
-    throw new Error(`Selected printer does not support ${config.paperSize} paper`);
+  if (!capabilities.paperSizes.includes(paperSize)) {
+    throw new Error(`Selected printer does not support ${paperSize} paper`);
   }
   if (config.colorMode === "COLOR" && !capabilities.supportsColor) {
     throw new Error("Selected printer does not support color printing");
@@ -106,25 +124,37 @@ export function calculateOrderPrice(params: {
     throw new Error("Selected printer does not support duplex printing");
   }
 
-  let unitPricePaise: number | undefined;
+  let baseUnitPricePaise: number | undefined;
   if (config.colorMode === "BW" && !config.duplex) {
-    unitPricePaise = pricing.bwSinglePaise;
+    baseUnitPricePaise = pricing.bwSinglePaise;
   } else if (config.colorMode === "BW" && config.duplex) {
-    unitPricePaise = pricing.bwDuplexPaise;
+    baseUnitPricePaise = pricing.bwDuplexPaise;
   } else if (config.colorMode === "COLOR" && !config.duplex) {
-    unitPricePaise = pricing.colorSinglePaise;
+    baseUnitPricePaise = pricing.colorSinglePaise;
   } else {
-    unitPricePaise = pricing.colorDuplexPaise;
+    baseUnitPricePaise = pricing.colorDuplexPaise;
   }
 
-  if (!unitPricePaise || !Number.isInteger(unitPricePaise) || unitPricePaise <= 0) {
+  if (!baseUnitPricePaise || !Number.isInteger(baseUnitPricePaise) || baseUnitPricePaise <= 0) {
     throw new Error("Printer pricing is not configured for the selected print options");
   }
 
+  const rawMult =
+    pricing.paperSizeMultipliers?.[paperSize] ?? DEFAULT_PAPER_SIZE_MULTIPLIERS[paperSize];
+  const paperSizeMultiplier =
+    typeof rawMult === "number" && Number.isFinite(rawMult) && rawMult >= 1 && rawMult <= 20
+      ? rawMult
+      : DEFAULT_PAPER_SIZE_MULTIPLIERS[paperSize];
+
+  const unitPricePaise = Math.round(baseUnitPricePaise * paperSizeMultiplier);
+
   const selectedPageNumbers = parsePageRange(config.pageRange, docPageCount);
   const selectedPages = selectedPageNumbers.length;
-  const sheetsPerCopy = config.duplex ? Math.ceil(selectedPages / 2) : selectedPages;
-  const totalPagesPrinted = selectedPages * config.copies;
+  const impressionSidesPerCopy = Math.ceil(selectedPages / pagesPerSheet);
+  const sheetsPerCopy = config.duplex
+    ? Math.ceil(impressionSidesPerCopy / 2)
+    : impressionSidesPerCopy;
+  const totalPagesPrinted = impressionSidesPerCopy * config.copies;
   const totalSheets = sheetsPerCopy * config.copies;
   const totalPaise = unitPricePaise * totalPagesPrinted;
 
@@ -137,6 +167,11 @@ export function calculateOrderPrice(params: {
 
   return {
     selectedPages,
+    pagesPerSheet,
+    orientation,
+    paperSize,
+    paperSizeMultiplier,
+    impressionSidesPerCopy,
     sheetsPerCopy,
     totalPagesPrinted,
     totalSheets,
