@@ -17,6 +17,7 @@ import { eventRoutes } from "./routes/events.ts";
 import { orderRoutes } from "./routes/orders.ts";
 import { customerLoopRoutes } from "./routes/customerLoop.ts";
 import { printEngineRoutes } from "./routes/printEngine.ts";
+import { shopOpsRoutes } from "./routes/shopOps.ts";
 import { shopRoutes } from "./routes/shops.ts";
 
 declare module "fastify" {
@@ -52,6 +53,7 @@ export async function buildApp() {
   await app.register(eventRoutes);
   await app.register(printEngineRoutes);
   await app.register(customerLoopRoutes);
+  await app.register(shopOpsRoutes);
 
   let reconcileTimer: NodeJS.Timeout | null = null;
   if (env.NODE_ENV !== "test") {

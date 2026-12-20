@@ -6,12 +6,14 @@ import {
   agentPairings,
   auditLogs,
   orders,
+  printerAlerts,
   printers,
   printJobs,
   shops,
 } from "@printflow/db";
 import { env } from "../config/env.ts";
 import { generateOpaqueToken, sha256 } from "../lib/crypto.ts";
+import { realtimeBus } from "../lib/realtime.ts";
 import { createPresignedDownloadUrl } from "../lib/storage.ts";
 import { requireAuth, requireRole } from "../middleware/auth.ts";
 
@@ -33,6 +35,16 @@ const heartbeatSchema = z.object({
         osPrinterName: z.string().trim().min(1).max(160),
         status: z.enum(["ONLINE", "OFFLINE", "PAPER_OUT", "ERROR"]),
         paperStockRemaining: z.number().int().min(0).max(100000).optional(),
+        alerts: z
+          .array(
+            z.object({
+              code: z.string().trim().min(2).max(40),
+              severity: z.enum(["INFO", "WARNING", "CRITICAL"]).default("WARNING"),
+              message: z.string().trim().min(2).max(300),
+            }),
+          )
+          .max(10)
+          .optional(),
       }),
     )
     .max(50),
@@ -226,6 +238,85 @@ export async function agentRoutes(app: FastifyInstance) {
           updatedAt: now,
         })
         .where(eq(printers.id, existing.id));
+      // Sync WMI / supply alerts (deduplicated) and auto-resolve when printer is healthy
+      const incomingAlerts = [...(p.alerts ?? [])];
+      if (p.status === "PAPER_OUT" && !incomingAlerts.some((a) => a.code === "PAPER_OUT")) {
+        incomingAlerts.push({
+          code: "PAPER_OUT",
+          severity: "CRITICAL",
+          message: `${existing.displayName} is out of paper`,
+        });
+      } else if (p.status === "ERROR" && !incomingAlerts.some((a) => a.code === "PRINTER_ERROR")) {
+        incomingAlerts.push({
+          code: "PRINTER_ERROR",
+          severity: "CRITICAL",
+          message: `${existing.displayName} reported a hardware/spooler error`,
+        });
+      } else if (
+        p.paperStockRemaining !== undefined &&
+        p.paperStockRemaining <= 20 &&
+        !incomingAlerts.some((a) => a.code === "LOW_PAPER")
+      ) {
+        incomingAlerts.push({
+          code: "LOW_PAPER",
+          severity: "WARNING",
+          message: `${existing.displayName} has low paper (${p.paperStockRemaining} sheets left)`,
+        });
+      }
+
+      if (incomingAlerts.length > 0) {
+        const activeAlerts = await app.db
+          .select({ code: printerAlerts.code })
+          .from(printerAlerts)
+          .where(
+            and(
+              eq(printerAlerts.printerId, existing.id),
+              eq(printerAlerts.isResolved, false),
+            ),
+          );
+        const activeCodes = new Set(activeAlerts.map((a) => a.code));
+
+        for (const al of incomingAlerts) {
+          if (activeCodes.has(al.code)) continue;
+          const [createdAlert] = await app.db
+            .insert(printerAlerts)
+            .values({
+              shopId,
+              printerId: existing.id,
+              severity: al.severity,
+              code: al.code,
+              message: al.message,
+            })
+            .returning();
+
+          realtimeBus.emitToShop(shopId, "PRINTER_ALERT", {
+            alertId: createdAlert.id,
+            printerId: existing.id,
+            printerName: existing.displayName,
+            code: createdAlert.code,
+            severity: createdAlert.severity,
+            message: createdAlert.message,
+          });
+          realtimeBus.emitToAdmin("PRINTER_ALERT", {
+            shopId,
+            printerId: existing.id,
+            code: createdAlert.code,
+            severity: createdAlert.severity,
+          });
+        }
+      } else if (p.status === "ONLINE") {
+        // Auto-resolve open alerts when printer returns to healthy ONLINE with zero active alerts
+        await app.db
+          .update(printerAlerts)
+          .set({ isResolved: true, resolvedAt: now })
+          .where(
+            and(
+              eq(printerAlerts.printerId, existing.id),
+              eq(printerAlerts.isResolved, false),
+            ),
+          );
+      }
+
       updatedPrinters++;
     }
 
