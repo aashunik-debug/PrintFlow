@@ -453,39 +453,30 @@ export async function adminControlRoutes(app: FastifyInstance) {
         .send({ error: "Invalid broadcast payload", details: parsed.error.flatten() });
     }
 
-    const roleFilter =
-      parsed.data.audience === "CUSTOMERS"
-        ? and(eq(users.isActive, true), eq(users.isGuest, false), eq(users.role, "CUSTOMER"))
-        : parsed.data.audience === "SHOPKEEPERS"
-          ? and(eq(users.isActive, true), eq(users.role, "SHOPKEEPER"))
-          : and(eq(users.isActive, true), eq(users.isGuest, false));
+    const inserted = await app.db.execute(sql`
+      INSERT INTO notifications (user_id, type, title, body, data_json, is_read)
+      SELECT u.id, 'ADMIN_BROADCAST', ${parsed.data.title}, ${parsed.data.body}, ${JSON.stringify({ audience: parsed.data.audience })}::jsonb, false
+      FROM (
+        SELECT id FROM users
+        WHERE is_active = true
+          AND (
+            (${parsed.data.audience} = 'ALL' AND is_guest = false)
+            OR (${parsed.data.audience} = 'CUSTOMERS' AND is_guest = false AND role = 'CUSTOMER')
+            OR (${parsed.data.audience} = 'SHOPKEEPERS' AND role = 'SHOPKEEPER')
+          )
+        LIMIT 2000
+        FOR KEY SHARE SKIP LOCKED
+      ) u
+      RETURNING user_id
+    `);
 
-    const recipients = await app.db
-      .select({ id: users.id })
-      .from(users)
-      .where(roleFilter)
-      .limit(2000);
-
-    const BATCH_SIZE = 100;
-    for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
-      const slice = recipients.slice(i, i + BATCH_SIZE);
-      await app.db.insert(notifications).values(
-        slice.map((r) => ({
-          userId: r.id,
-          type: "ADMIN_BROADCAST",
-          title: parsed.data.title,
-          body: parsed.data.body,
-          dataJson: { audience: parsed.data.audience },
-          isRead: false,
-        })),
-      );
-      for (const r of slice) {
-        realtimeBus.emitToUser(r.id, "NOTIFICATION", {
-          type: "ADMIN_BROADCAST",
-          title: parsed.data.title,
-          body: parsed.data.body,
-        });
-      }
+    const deliveredIds = (inserted.rows as Array<{ user_id: string }>).map((r) => r.user_id);
+    for (const uid of deliveredIds) {
+      realtimeBus.emitToUser(uid, "NOTIFICATION", {
+        type: "ADMIN_BROADCAST",
+        title: parsed.data.title,
+        body: parsed.data.body,
+      });
     }
 
     await app.db.insert(auditLogs).values({
@@ -494,12 +485,12 @@ export async function adminControlRoutes(app: FastifyInstance) {
       action: "ADMIN_BROADCAST_SENT",
       targetType: "notification",
       targetId: parsed.data.audience,
-      metadataJson: { title: parsed.data.title, recipientCount: recipients.length },
+      metadataJson: { title: parsed.data.title, recipientCount: deliveredIds.length },
       ipAddress: req.ip,
     });
 
     return reply.code(201).send({
-      sentCount: recipients.length,
+      sentCount: deliveredIds.length,
       audience: parsed.data.audience,
     });
   });

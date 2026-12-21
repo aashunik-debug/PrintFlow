@@ -15,6 +15,7 @@ import {
   decryptPickupPin,
   generateOrderCode,
   hashIdempotencyPayload,
+  releaseReservedPaperStock,
 } from "../lib/orderState.ts";
 import {
   calculateOrderPrice,
@@ -311,11 +312,27 @@ export async function customerLoopRoutes(app: FastifyInstance) {
       }
 
       if (order.status === "CREATED" || order.status === "PAYMENT_PENDING") {
-        const [cancelled] = await app.db
-          .update(orders)
-          .set({ status: "CANCELLED", updatedAt: new Date() })
-          .where(and(eq(orders.id, order.id), eq(orders.status, order.status)))
-          .returning();
+        const cancelled = await app.db.transaction(async (tx) => {
+          const [locked] = await tx
+            .select()
+            .from(orders)
+            .where(eq(orders.id, order.id))
+            .for("update");
+          if (!locked || (locked.status !== "CREATED" && locked.status !== "PAYMENT_PENDING")) {
+            return null;
+          }
+          const [upd] = await tx
+            .update(orders)
+            .set({ status: "CANCELLED", updatedAt: new Date() })
+            .where(eq(orders.id, locked.id))
+            .returning();
+          await releaseReservedPaperStock(tx, locked);
+          return upd;
+        });
+
+        if (!cancelled) {
+          return reply.code(409).send({ error: "Order status changed before cancellation completed" });
+        }
 
         realtimeBus.emitToUser(userId, "ORDER_STATUS", {
           orderId: order.id,
@@ -325,7 +342,7 @@ export async function customerLoopRoutes(app: FastifyInstance) {
 
         return reply.send({
           cancelledImmediately: true,
-          order: cancelled ?? order,
+          order: cancelled,
           ticket: null,
         });
       }

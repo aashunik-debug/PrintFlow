@@ -5,6 +5,7 @@ import {
   ledgerEntries,
   orders,
   payments,
+  printers,
   printJobs,
   type createDb,
 } from "@printflow/db";
@@ -287,6 +288,37 @@ export async function settleOrderPayment(
   });
 }
 
+
+export async function releaseReservedPaperStock(
+  tx: Parameters<Parameters<Db["transaction"]>[0]>[0],
+  order: { id: string; printerId: string; printConfigJson: unknown },
+): Promise<boolean> {
+  const cfg = (order.printConfigJson ?? {}) as Record<string, unknown>;
+  const reservedSheets = Number(cfg._reservedSheets ?? 0);
+  if (!Number.isInteger(reservedSheets) || reservedSheets <= 0 || cfg._paperReleased === true) {
+    return false;
+  }
+
+  await tx
+    .update(printers)
+    .set({
+      paperStockRemaining: sql`CASE WHEN ${printers.paperStockRemaining} IS NULL THEN NULL ELSE ${printers.paperStockRemaining} + ${reservedSheets} END`,
+      status: sql`CASE WHEN ${printers.status} = 'PAPER_OUT' THEN 'ONLINE' ELSE ${printers.status} END`,
+      updatedAt: new Date(),
+    })
+    .where(eq(printers.id, order.printerId));
+
+  await tx
+    .update(orders)
+    .set({
+      printConfigJson: { ...cfg, _paperReleased: true },
+      updatedAt: new Date(),
+    })
+    .where(eq(orders.id, order.id));
+
+  return true;
+}
+
 export async function reconcileStaleOrders(
   db: Db,
   options: { minAgeSeconds?: number; expireAfterMinutes?: number } = {},
@@ -351,6 +383,7 @@ export async function reconcileStaleOrders(
             .update(payments)
             .set({ status: "FAILED", reconciledAt: new Date(), updatedAt: new Date() })
             .where(eq(payments.id, payment.id));
+          await releaseReservedPaperStock(tx, locked);
         });
         expired++;
       }

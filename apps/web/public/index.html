@@ -1,158 +1,482 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>PrintFlow — Smart Digital Printing Platform</title>
-  <link rel="manifest" href="/manifest.json" />
-  <link rel="stylesheet" href="/styles.css" />
-</head>
-<body>
-  <header>
-    <div class="brand"><span class="brand-dot"></span> PrintFlow <span class="badge">PWA</span></div>
-    <nav>
-      <button class="tab-btn active" data-tab="customer">Customer PWA</button>
-      <button class="tab-btn" data-tab="shopkeeper">Shopkeeper</button>
-      <button class="tab-btn" data-tab="admin">Super Admin</button>
-    </nav>
-    <div class="auth-bar" id="authBar">
-      <span class="muted">Not signed in</span>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>PrintFlow — Smart Digital Printing Platform</title>
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Source+Code+Pro:wght@500;600&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>PrintFlow</span>
+        <span class="badge">v2.0 PWA</span>
+        <span class="badge" id="sseStatusBadge" title="Real-time SSE stream">
+          <span class="sse-dot" id="sseDot"></span>
+          <span id="sseStatusText">Offline</span>
+        </span>
+      </div>
+
+      <nav class="role-pills" aria-label="Dashboard Switcher">
+        <button class="pill-btn active" data-role-tab="customer">Customer PWA</button>
+        <button class="pill-btn" data-role-tab="shopkeeper">Shopkeeper</button>
+        <button class="pill-btn" data-role-tab="admin">Super Admin</button>
+      </nav>
+
+      <div class="topbar-right">
+        <span class="badge info hidden" id="walletPill">Wallet: ₹0.00</span>
+        <button class="btn sm hidden" id="notifBellBtn">Alerts <span id="notifUnread">0</span></button>
+        <span class="muted small" id="userLabel">Not signed in</span>
+        <button class="btn sm hidden" id="logoutBtn">Logout</button>
+      </div>
+    </header>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- Notification Inbox Drawer -->
+    <div id="notifPanel" class="notif-panel hidden">
+      <div class="card-header">
+        <h3>Notifications</h3>
+        <div class="row">
+          <button class="btn sm" id="notifReadAllBtn">Mark all read</button>
+          <button class="btn sm" id="notifCloseBtn">Close</button>
+        </div>
+      </div>
+      <div id="notifList"></div>
     </div>
-  </header>
 
-  <main>
-    <!-- Shared Auth Panel -->
-    <section class="card" id="authCard">
-      <h2>Account & Session <span class="muted">API: <code id="apiOriginLabel">http://localhost:4000</code></span></h2>
-      <div class="grid-2">
-        <form id="loginForm" class="form-row">
-          <label>Sign In (Customer / Shopkeeper / Super Admin)</label>
-          <div class="form-inline">
-            <input name="email" type="email" placeholder="Email" required />
-            <input name="password" type="password" placeholder="Password" required />
-            <button class="btn" type="submit">Sign In</button>
-          </div>
-        </form>
-        <form id="registerForm" class="form-row">
-          <label>New Account or Instant Guest</label>
-          <div class="form-inline">
-            <input name="name" placeholder="Full Name" required />
-            <input name="email" type="email" placeholder="Email" required />
-            <input name="password" type="password" placeholder="Min 8 chars" required />
-            <button class="btn secondary" type="submit">Register</button>
-            <button class="btn success" type="button" id="guestBtn">Continue as Guest</button>
-          </div>
-        </form>
-      </div>
-    </section>
-
-    <!-- 1. CUSTOMER PWA -->
-    <section id="tab-customer" class="grid-2">
-      <div class="card">
-        <h2>1. Find Nearby Print Shop (PostGIS)</h2>
-        <div class="form-inline">
-          <input id="nearLat" type="number" step="0.0001" value="18.5204" style="max-width:130px" />
-          <input id="nearLng" type="number" step="0.0001" value="73.8567" style="max-width:130px" />
-          <button class="btn" id="findNearbyBtn">Search Pune Shops</button>
-        </div>
-        <div class="form-inline">
-          <input id="qrSlugInput" placeholder="Or enter shop QR slug (e.g. fc-road-print-...)" />
-          <button class="btn secondary" id="resolveQrBtn">Resolve QR</button>
-        </div>
-        <div class="list" id="nearbyShopsList"></div>
-      </div>
-
-      <div class="card">
-        <h2>2. Upload PDF / Image & Configure Print</h2>
-        <div class="form-row">
-          <label>Selected Shop & Printer</label>
-          <div class="form-inline">
-            <input id="selectedShopId" placeholder="Shop ID (pick from left)" readonly />
-            <select id="selectedPrinterId"><option value="">Select printer...</option></select>
-          </div>
-        </div>
-        <div class="form-row">
-          <label>Upload PDF, PNG, or JPG (max 25 MB)</label>
-          <div class="form-inline">
-            <input id="docFileInput" type="file" accept=".pdf,.png,.jpg,.jpeg" />
-            <button class="btn" id="uploadDocBtn" type="button">Upload & Verify</button>
-          </div>
-          <div class="muted" id="uploadedDocStatus">No document uploaded yet.</div>
+    <main class="container">
+      <!-- Auth / Session Bar -->
+      <section class="card" id="authSection">
+        <div class="card-header">
+          <h2>Account & Session</h2>
+          <span class="badge mono" id="apiBadge">API: http://localhost:4000</span>
         </div>
         <div class="grid-2">
-          <div class="form-row">
-            <label>Color Mode</label>
-            <select id="cfgColor"><option value="BW">Black & White</option><option value="COLOR">Color</option></select>
+          <div>
+            <div class="muted small">Sign in (Customer, Shopkeeper, or Super Admin)</div>
+            <label class="field-label" for="loginEmail">Email</label>
+            <input id="loginEmail" type="email" placeholder="you@college.edu" />
+            <label class="field-label" for="loginPassword">Password</label>
+            <input id="loginPassword" type="password" placeholder="Password" />
+            <div class="row" style="margin-top: 10px">
+              <button class="btn primary" id="loginBtn">Sign In</button>
+            </div>
           </div>
-          <div class="form-row">
-            <label>Duplex</label>
-            <select id="cfgDuplex"><option value="false">Single-Sided</option><option value="true">Double-Sided</option></select>
-          </div>
-          <div class="form-row">
-            <label>Copies</label>
-            <input id="cfgCopies" type="number" min="1" max="500" value="1" />
-          </div>
-          <div class="form-row">
-            <label>Page Range</label>
-            <input id="cfgRange" value="ALL" />
+          <div>
+            <div class="muted small">Create account or print instantly as a Guest</div>
+            <label class="field-label" for="regName">Full Name</label>
+            <input id="regName" placeholder="Aarav Sharma" />
+            <label class="field-label" for="regEmail">Email</label>
+            <input id="regEmail" type="email" placeholder="student@pune.edu" />
+            <div class="grid-2">
+              <div>
+                <label class="field-label" for="regPassword">Password (min 8 chars)</label>
+                <input id="regPassword" type="password" placeholder="Min 8 chars" />
+              </div>
+              <div>
+                <label class="field-label" for="regRole">Role</label>
+                <select id="regRole">
+                  <option value="CUSTOMER">Customer / Student</option>
+                  <option value="SHOPKEEPER">Shopkeeper</option>
+                </select>
+              </div>
+            </div>
+            <div class="row" style="margin-top: 10px">
+              <button class="btn" id="registerBtn">Register</button>
+              <button class="btn success" id="guestBtn">Continue as Guest</button>
+            </div>
           </div>
         </div>
-        <button class="btn success" id="placeOrderBtn" type="button">Create Idempotent Order</button>
-      </div>
+      </section>
 
-      <div class="card" style="grid-column: 1 / -1">
-        <h2>My Orders & Private 4-Digit Pickup PINs <button class="btn secondary" id="refreshCustBtn">Refresh</button></h2>
-        <div class="list" id="customerOrdersList"></div>
-      </div>
-    </section>
-
-    <!-- 2. SHOPKEEPER DASHBOARD -->
-    <section id="tab-shopkeeper" class="grid-2 hidden">
-      <div class="card">
-        <h2>Onboard Print Shop</h2>
-        <form id="createShopForm" class="form-row">
-          <input name="name" placeholder="Shop Name (e.g. FC Road Express Print)" required />
-          <input name="address" placeholder="Full Address" required />
-          <div class="form-inline">
-            <input name="city" value="Pune" required />
-            <input name="latitude" type="number" step="0.0001" value="18.5204" required />
-            <input name="longitude" type="number" step="0.0001" value="73.8567" required />
+      <!-- ================================================================ -->
+      <!-- 1. CUSTOMER / STUDENT PWA                                        -->
+      <!-- ================================================================ -->
+      <section id="view-customer">
+        <div class="grid-2">
+          <!-- Step 1: Nearby Shop & QR Discovery -->
+          <div class="card">
+            <div class="card-header">
+              <h2>1. Find Nearby Print Shop</h2>
+              <button class="btn sm primary" id="useGpsBtn">Use My GPS</button>
+            </div>
+            <div class="row row-grow">
+              <input id="latInput" type="number" step="0.0001" value="18.5204" aria-label="Latitude" />
+              <input id="lngInput" type="number" step="0.0001" value="73.8567" aria-label="Longitude" />
+              <button class="btn" id="searchShopsBtn">Search</button>
+            </div>
+            <label class="field-label" for="qrSlugInput">Or open Shop QR Code / Slug</label>
+            <div class="row row-grow">
+              <input id="qrSlugInput" placeholder="e.g. fc-road-print-a1b2c3" />
+              <button class="btn" id="resolveQrBtn">Resolve QR</button>
+            </div>
+            <div id="shopsList" style="margin-top: 12px"></div>
           </div>
-          <button class="btn" type="submit">Register Shop for Approval</button>
-        </form>
-        <h2>My Shops & Agent Pairing <button class="btn secondary" id="refreshShopBtn">Refresh</button></h2>
-        <div class="list" id="shopkeeperShopsList"></div>
-      </div>
 
-      <div class="card">
-        <h2>Incoming Print Queue & Pickup PIN Counter</h2>
-        <p class="muted">Customer 4-digit Pickup PINs are never shown here—ask the customer at pickup to mark COLLECTED.</p>
-        <div class="list" id="shopkeeperOrdersList"></div>
-      </div>
-    </section>
+          <!-- Step 2: Upload, Merge, Preview & Print Configurator -->
+          <div class="card">
+            <div class="card-header">
+              <h2>2. Upload, Preview & Configure</h2>
+              <span class="badge" id="selectedDocBadge">No file selected</span>
+            </div>
 
-    <!-- 3. SUPER ADMIN DASHBOARD -->
-    <section id="tab-admin" class="hidden" style="display:grid; gap:1.25rem">
-      <div class="grid-4" id="adminKpis"></div>
-      <div class="grid-2">
-        <div class="card">
-          <h2>Shop Approvals & Governance
-            <span class="form-inline">
-              <button class="btn warning" id="reconcileBtn">Run Layer-3 Reconcile</button>
-              <button class="btn secondary" id="refreshAdminBtn">Refresh</button>
-            </span>
-          </h2>
-          <div class="list" id="adminShopsList"></div>
+            <label class="field-label" for="printerSelect">Selected Shop & Printer</label>
+            <div class="grid-2">
+              <input id="selectedShopId" placeholder="Pick a shop from left" readonly />
+              <select id="printerSelect"><option value="">Select printer…</option></select>
+            </div>
+
+            <label class="field-label" for="docFileInput">Upload PDF, DOCX, PPT, PPTX, JPG or PNG (max 25 MB)</label>
+            <div class="row row-grow">
+              <input id="docFileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.docx,.ppt,.pptx" />
+              <button class="btn primary" id="uploadDocBtn">Upload</button>
+            </div>
+
+            <div class="row" style="margin-top: 10px">
+              <button class="btn sm" id="previewDocBtn" disabled>Preview PDF</button>
+              <button class="btn sm" id="mergeDocsBtn" disabled>Merge Selected PDFs (0)</button>
+            </div>
+            <div id="mergeDocsList" style="margin-top: 8px"></div>
+
+            <div class="grid-3" style="margin-top: 10px">
+              <div>
+                <label class="field-label" for="cfgCopies">Copies</label>
+                <input id="cfgCopies" type="number" min="1" max="500" value="1" />
+              </div>
+              <div>
+                <label class="field-label" for="cfgPageRange">Page Range</label>
+                <input id="cfgPageRange" value="ALL" placeholder="ALL or 1-3,5" />
+              </div>
+              <div>
+                <label class="field-label" for="cfgPaperSize">Paper Size</label>
+                <select id="cfgPaperSize">
+                  <option value="A4">A4 (1×)</option>
+                  <option value="A3">A3 (2×)</option>
+                  <option value="A2">A2 (4×)</option>
+                  <option value="A1">A1 (8×)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="grid-2" style="margin-top: 8px">
+              <div>
+                <label class="field-label">Color & Sides</label>
+                <div class="chip-group">
+                  <button class="chip active" data-color="BW">B&amp;W</button>
+                  <button class="chip" data-color="COLOR">Color</button>
+                  <button class="chip active" data-duplex="false">Single</button>
+                  <button class="chip" data-duplex="true">Duplex</button>
+                </div>
+              </div>
+              <div>
+                <label class="field-label">Orientation & N-Up Cost Saver</label>
+                <div class="chip-group">
+                  <button class="chip active" data-orient="PORTRAIT">Portrait</button>
+                  <button class="chip" data-orient="LANDSCAPE">Landscape</button>
+                  <button class="chip active" data-nup="1">1-Up</button>
+                  <button class="chip" data-nup="2">2-Up (-50%)</button>
+                  <button class="chip" data-nup="4">4-Up (-75%)</button>
+                </div>
+              </div>
+            </div>
+            <div id="quoteWarning" class="alert-banner warning hidden" style="margin-top: 12px"></div>
+          </div>
         </div>
-        <div class="card">
-          <h2>Immutable Security & Payment Audit Log</h2>
-          <div class="list" id="adminAuditList"></div>
+
+        <!-- Customer Orders & Support -->
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2>My Orders & Pickup Tokens</h2>
+              <button class="btn sm" id="refreshCustomerBtn">Refresh</button>
+            </div>
+            <div id="customerOrdersList"><div class="muted">Sign in to view your orders.</div></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2>Support & Refund Tickets</h2>
+              <button class="btn sm" id="refreshTicketsBtn">Refresh</button>
+            </div>
+            <label class="field-label" for="ticketCategory">Category</label>
+            <select id="ticketCategory">
+              <option value="PRINT_QUALITY">Print Quality</option>
+              <option value="PAYMENT_DISPUTE">Payment Dispute</option>
+              <option value="REFUND_REQUEST">Refund Request</option>
+              <option value="PRINTER_ISSUE">Printer Issue</option>
+              <option value="OTHER">Other</option>
+            </select>
+            <label class="field-label" for="ticketOrderId">Order ID (optional)</label>
+            <input id="ticketOrderId" placeholder="UUID from order card" />
+            <label class="field-label" for="ticketSubject">Subject</label>
+            <input id="ticketSubject" placeholder="Short summary" />
+            <label class="field-label" for="ticketDesc">Description</label>
+            <textarea id="ticketDesc" placeholder="Tell us what happened…"></textarea>
+            <button class="btn primary sm" id="submitTicketBtn" style="margin-top: 8px">Submit Ticket</button>
+            <div id="customerTicketsList" style="margin-top: 12px"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- 2. SHOPKEEPER OPERATIONS DASHBOARD                               -->
+      <!-- ================================================================ -->
+      <section id="view-shopkeeper" class="hidden">
+        <div class="card-header" style="margin-bottom: 12px">
+          <div class="row">
+            <h2 style="margin: 0">Shopkeeper Operations</h2>
+            <select id="skShopSelect" class="ctrl-shop-select"></select>
+          </div>
+          <div class="row">
+            <button class="btn sm" id="skToggleOpenBtn">Open / Pause Orders</button>
+            <button class="btn sm primary" id="skQrPosterBtn">Download QR Poster (PDF)</button>
+            <button class="btn sm" id="refreshShopkeeperBtn">Refresh</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="skKpis">
+          <div class="kpi"><div class="kpi-label">Gross Sales (7d)</div><div class="kpi-value" id="skKpiGross">₹0.00</div></div>
+          <div class="kpi"><div class="kpi-label">Net Payout (7d)</div><div class="kpi-value" id="skKpiNet">₹0.00</div></div>
+          <div class="kpi"><div class="kpi-label">Paid Orders</div><div class="kpi-value" id="skKpiOrders">0</div></div>
+          <div class="kpi"><div class="kpi-label">Pages Printed</div><div class="kpi-value" id="skKpiPages">0</div></div>
+        </div>
+
+        <div id="skAlertsBox"></div>
+
+        <div class="grid-2">
+          <!-- Live Queue & QR Pickup -->
+          <div class="card">
+            <div class="card-header">
+              <h3>Live Print Queue & Pickup</h3>
+              <span class="badge success">Real-time SSE</span>
+            </div>
+            <div class="row row-grow" style="margin-bottom: 10px">
+              <input id="skCollectQrInput" placeholder="Scan PF-PICKUP:orderId:PIN" />
+              <button class="btn success sm" id="skCollectQrBtn">Verify QR</button>
+            </div>
+            <div id="skOrdersList"><div class="muted">Sign in as a Shopkeeper to manage your queue.</div></div>
+          </div>
+
+          <!-- Printer Fleet, Agent Pairing & Operating Hours -->
+          <div>
+            <div class="card">
+              <div class="card-header">
+                <h3>Printers & Windows Agent</h3>
+                <button class="btn sm primary" id="skMintPairBtn">Mint Pairing Code</button>
+              </div>
+              <div id="skPairResult" class="alert-banner success hidden"></div>
+              <div id="skPrintersList"></div>
+              <hr style="border: 0; border-top: 1px solid var(--border); margin: 12px 0" />
+              <div class="muted small">Add Printer</div>
+              <div class="grid-2">
+                <input id="newPrOsName" placeholder="OS Printer Name (exact)" />
+                <input id="newPrDisplay" placeholder="Display Name" />
+              </div>
+              <div class="grid-3" style="margin-top: 8px">
+                <input id="newPrBwPaise" type="number" value="200" placeholder="B&W Single (p)" />
+                <input id="newPrBwDupPaise" type="number" value="150" placeholder="B&W Duplex (p)" />
+                <input id="newPrPpm" type="number" value="20" placeholder="PPM speed" />
+              </div>
+              <button class="btn sm" id="skAddPrinterBtn" style="margin-top: 8px">Add Printer</button>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Daily Sales & Payout Chart (7d)</h3>
+                <button class="btn sm" id="skExportCsvBtn">Export CSV</button>
+              </div>
+              <div class="bar-chart" id="skSalesChart"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Onboard New Print Shop</h3>
+              </div>
+              <div class="grid-2">
+                <input id="newShopName" placeholder="Shop Name" />
+                <input id="newShopCity" value="Pune" placeholder="City" />
+              </div>
+              <input id="newShopAddress" placeholder="Full Address" style="margin-top: 8px" />
+              <div class="grid-2" style="margin-top: 8px">
+                <input id="newShopLat" type="number" step="0.0001" value="18.5204" />
+                <input id="newShopLng" type="number" step="0.0001" value="73.8567" />
+              </div>
+              <button class="btn primary sm" id="skCreateShopBtn" style="margin-top: 8px">Register Shop for Approval</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- 3. SUPER ADMIN CONTROL CENTER                                    -->
+      <!-- ================================================================ -->
+      <section id="view-admin" class="hidden">
+        <div class="card-header" style="margin-bottom: 12px">
+          <h2 style="margin: 0">Super Admin Control Center</h2>
+          <div class="row">
+            <button class="btn sm" id="adminReconcileBtn">Run Layer-3 Reconcile</button>
+            <button class="btn sm primary" id="refreshAdminBtn">Refresh All</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi"><div class="kpi-label">Users (Registered)</div><div class="kpi-value" id="adKpiUsers">0</div></div>
+          <div class="kpi"><div class="kpi-label">Approved Shops</div><div class="kpi-value" id="adKpiShops">0</div></div>
+          <div class="kpi"><div class="kpi-label">Online Printers</div><div class="kpi-value" id="adKpiPrinters">0</div></div>
+          <div class="kpi"><div class="kpi-label">Open Disputes</div><div class="kpi-value" id="adKpiTickets">0</div></div>
+          <div class="kpi"><div class="kpi-label">Gross Volume (30d)</div><div class="kpi-value" id="adKpiVolume">₹0</div></div>
+          <div class="kpi"><div class="kpi-label">Platform Revenue</div><div class="kpi-value" id="adKpiRevenue">₹0</div></div>
+        </div>
+
+        <div class="subtabs">
+          <button class="pill-btn active" data-admin-tab="overview">Overview &amp; Shops</button>
+          <button class="pill-btn" data-admin-tab="users">Users</button>
+          <button class="pill-btn" data-admin-tab="printers">Printers</button>
+          <button class="pill-btn" data-admin-tab="orders">Orders &amp; Refunds</button>
+          <button class="pill-btn" data-admin-tab="disputes">Disputes Desk</button>
+          <button class="pill-btn" data-admin-tab="settings">Settings &amp; Broadcast</button>
+        </div>
+
+        <div id="adTab-overview">
+          <div class="card">
+            <h3>30-Day IST Revenue Trend</h3>
+            <div class="bar-chart" id="adRevenueChart"></div>
+          </div>
+          <div class="card">
+            <h3>Registered Shops</h3>
+            <div id="adShopsList"></div>
+          </div>
+          <div class="card">
+            <h3>Immutable Security &amp; Payment Audit Log</h3>
+            <div id="adAuditList"></div>
+          </div>
+        </div>
+
+        <div id="adTab-users" class="hidden">
+          <div class="card">
+            <div class="card-header">
+              <h3>Platform Users</h3>
+              <div class="row">
+                <input id="adUserSearch" class="ctrl-user-search" placeholder="Search name or email…" />
+                <button class="btn sm" id="adUserSearchBtn">Search</button>
+              </div>
+            </div>
+            <div class="table-wrap" id="adUsersTable"></div>
+          </div>
+        </div>
+
+        <div id="adTab-printers" class="hidden">
+          <div class="card">
+            <h3>Global Printer Fleet</h3>
+            <div class="table-wrap" id="adPrintersTable"></div>
+          </div>
+        </div>
+
+        <div id="adTab-orders" class="hidden">
+          <div class="card">
+            <div class="card-header">
+              <h3>Platform Orders</h3>
+              <div class="row">
+                <input id="adOrderSearch" class="ctrl-order-search" placeholder="Order code…" />
+                <select id="adOrderStatusFilter" class="ctrl-status-filter">
+                  <option value="">All Statuses</option>
+                  <option value="PAYMENT_PENDING">PAYMENT_PENDING</option>
+                  <option value="PAID">PAID</option>
+                  <option value="PRINTING">PRINTING</option>
+                  <option value="READY">READY</option>
+                  <option value="COLLECTED">COLLECTED</option>
+                  <option value="FAILED">FAILED</option>
+                  <option value="REFUNDED">REFUNDED</option>
+                </select>
+                <button class="btn sm" id="adOrderSearchBtn">Filter</button>
+              </div>
+            </div>
+            <div class="table-wrap" id="adOrdersTable"></div>
+          </div>
+          <div class="card">
+            <h3>Refunds</h3>
+            <div class="table-wrap" id="adRefundsTable"></div>
+          </div>
+        </div>
+
+        <div id="adTab-disputes" class="hidden">
+          <div class="card">
+            <h3>Support &amp; Dispute Resolution Desk</h3>
+            <div id="adTicketsList"></div>
+          </div>
+        </div>
+
+        <div id="adTab-settings" class="hidden">
+          <div class="grid-2">
+            <div class="card">
+              <h3>Dynamic Platform Settings</h3>
+              <label class="field-label" for="setCommissionBps">Default Commission (bps, 500 = 5%)</label>
+              <input id="setCommissionBps" type="number" min="0" max="5000" />
+              <label class="field-label" for="setMinOrderPaise">Minimum Order (paise)</label>
+              <input id="setMinOrderPaise" type="number" min="0" />
+              <label class="field-label" for="setSubPaise">Monthly Shop Subscription (paise)</label>
+              <input id="setSubPaise" type="number" min="0" />
+              <label class="field-label" for="setWalletEnabled">PrintFlow Wallet Enabled</label>
+              <select id="setWalletEnabled">
+                <option value="true">Enabled</option>
+                <option value="false">Disabled</option>
+              </select>
+              <button class="btn primary sm" id="saveSettingsBtn" style="margin-top: 10px">Save Settings</button>
+            </div>
+            <div class="card">
+              <h3>Broadcast Notification</h3>
+              <label class="field-label" for="bcAudience">Audience</label>
+              <select id="bcAudience">
+                <option value="ALL">All Registered Users</option>
+                <option value="CUSTOMERS">Customers Only</option>
+                <option value="SHOPKEEPERS">Shopkeepers Only</option>
+              </select>
+              <label class="field-label" for="bcTitle">Title</label>
+              <input id="bcTitle" placeholder="Exam Week Express Printing" />
+              <label class="field-label" for="bcBody">Message</label>
+              <textarea id="bcBody" placeholder="Announcement message…"></textarea>
+              <button class="btn primary sm" id="sendBroadcastBtn" style="margin-top: 10px">Send Broadcast</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Sticky Customer Checkout Bar -->
+    <div class="sticky-checkout" id="stickyCheckout">
+      <div class="sticky-inner">
+        <div>
+          <div class="muted small">Live Server Quote &amp; Queue ETA</div>
+          <div class="row">
+            <span class="checkout-total" id="quoteTotalText">₹0.00</span>
+            <span class="badge info hidden" id="quoteEtaBadge">~1 min · FAST</span>
+            <span class="badge hidden" id="quoteSheetsBadge">0 sheets</span>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn" id="getQuoteBtn">Refresh Quote</button>
+          <button class="btn success" id="payWalletBtn" disabled>Pay with Wallet</button>
+          <button class="btn primary" id="createOrderBtn">Order &amp; Pay UPI</button>
         </div>
       </div>
-    </section>
-  </main>
+    </div>
 
-  <div class="toast" id="toast"></div>
-  <script type="module" src="/app.js"></script>
-</body>
+    <!-- Modal (PDF Preview & Pickup QR Pass) -->
+    <div class="modal-backdrop hidden" id="modalBackdrop">
+      <div class="modal">
+        <div class="card-header">
+          <h3 id="modalTitle">Preview</h3>
+          <button class="btn sm" id="modalCloseBtn">Close</button>
+        </div>
+        <div id="modalBody"></div>
+      </div>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
 </html>

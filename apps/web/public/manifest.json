@@ -3,7 +3,6 @@
   "short_name": "PrintFlow",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b1120",
-  "theme_color": "#2563eb",
-  "description": "Instant QR print ordering, live shop queues, and automated printing."
+  "background_color": "#FCF8FF",
+  "theme_color": "#1F108E"
 }

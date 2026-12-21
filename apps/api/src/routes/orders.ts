@@ -29,6 +29,7 @@ import {
 } from "../lib/pricing.ts";
 import {
   createGatewayOrder,
+  fetchGatewayOrderPayments,
   createGatewayRefund,
   getPublicRazorpayKeyId,
   verifyCheckoutSignature,
@@ -228,6 +229,42 @@ export async function orderRoutes(app: FastifyInstance) {
 
     try {
       const created = await app.db.transaction(async (tx) => {
+        // Atomic row-level lock on printer to prevent paper stock overselling under concurrency
+        const [lockedPrinter] = await tx
+          .select()
+          .from(printers)
+          .where(and(eq(printers.id, printerId), eq(printers.shopId, shopId)))
+          .for("update");
+
+        if (!lockedPrinter || lockedPrinter.status === "DISABLED") {
+          const err = new Error("Selected printer is no longer available") as Error & {
+            statusCode?: number;
+          };
+          err.statusCode = 409;
+          throw err;
+        }
+
+        let reservedSheets = 0;
+        if (lockedPrinter.paperStockRemaining !== null) {
+          if (lockedPrinter.paperStockRemaining < priceCalc.totalSheets) {
+            const err = new Error(
+              `Insufficient paper stock: only ${lockedPrinter.paperStockRemaining} sheet(s) left on this printer, but your order needs ${priceCalc.totalSheets}.`,
+            ) as Error & { statusCode?: number };
+            err.statusCode = 409;
+            throw err;
+          }
+          const nextStock = lockedPrinter.paperStockRemaining - priceCalc.totalSheets;
+          reservedSheets = priceCalc.totalSheets;
+          await tx
+            .update(printers)
+            .set({
+              paperStockRemaining: nextStock,
+              status: nextStock === 0 ? "PAPER_OUT" : lockedPrinter.status,
+              updatedAt: new Date(),
+            })
+            .where(eq(printers.id, printerId));
+        }
+
         const [newOrder] = await tx
           .insert(orders)
           .values({
@@ -238,7 +275,12 @@ export async function orderRoutes(app: FastifyInstance) {
             documentId,
             idempotencyKey,
             status: "PAYMENT_PENDING",
-            printConfigJson: { ...printConfig, _idempotencyPayloadHash: payloadHash },
+            printConfigJson: {
+              ...printConfig,
+              _idempotencyPayloadHash: payloadHash,
+              _reservedSheets: reservedSheets,
+              _paperReleased: false,
+            },
             priceBreakdownJson: priceCalc,
             totalPaise: priceCalc.totalPaise,
           })
@@ -270,6 +312,9 @@ export async function orderRoutes(app: FastifyInstance) {
         },
       });
     } catch (err) {
+      if (err instanceof Error && (err as Error & { statusCode?: number }).statusCode === 409) {
+        return reply.status(409).send({ error: err.message });
+      }
       if (getPgErrorCode(err) === "23505") {
         const [winner] = await app.db
           .select()
@@ -372,6 +417,82 @@ export async function orderRoutes(app: FastifyInstance) {
       pickupPin: settled.pickupPin,
     });
   });
+
+
+  // POST /orders/:id/check-payment — Customer-callable instant Razorpay reconciliation
+  // Solves "money deducted in UPI app, browser closed, still showing PAYMENT_PENDING"
+  app.post(
+    "/orders/:id/check-payment",
+    {
+      preHandler: [requireAuth],
+      config: { rateLimit: { max: 12, timeWindow: "1 minute" } },
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      if (!uuidSchema.safeParse(id).success) {
+        return reply.status(400).send({ error: "Invalid order ID" });
+      }
+
+      const [order] = await app.db.select().from(orders).where(eq(orders.id, id)).limit(1);
+      if (!order) return reply.status(404).send({ error: "Order not found" });
+      if (order.customerId !== req.auth!.userId && req.auth!.role !== "SUPER_ADMIN") {
+        return reply.status(403).send({ error: "Forbidden" });
+      }
+
+      if (order.status !== "PAYMENT_PENDING" && order.status !== "CREATED") {
+        return reply.send({
+          reconciled: false,
+          orderStatus: order.status,
+          dailyTokenNo: order.dailyTokenNo,
+          order: sanitizeOrderForClient(order, order.customerId === req.auth!.userId),
+        });
+      }
+
+      const [payment] = await app.db
+        .select()
+        .from(payments)
+        .where(eq(payments.orderId, order.id))
+        .limit(1);
+
+      if (!payment) {
+        return reply.status(404).send({ error: "Payment record not found" });
+      }
+
+      const gatewayPayments = await fetchGatewayOrderPayments(payment.gatewayOrderId);
+      const captured = gatewayPayments.find((p) => p.status === "captured");
+
+      if (!captured) {
+        return reply.send({
+          reconciled: false,
+          orderStatus: order.status,
+          message: "Payment not yet confirmed by Razorpay. If money was debited, retry in 10 seconds.",
+        });
+      }
+
+      const settled = await settleOrderPayment(app.db, {
+        gatewayOrderId: payment.gatewayOrderId,
+        gatewayPaymentId: captured.id,
+        amountPaise: captured.amount,
+        method: captured.method,
+        rawWebhookJson: captured,
+        source: "RECONCILE",
+      });
+
+      if (settled.status === "LATE_PAYMENT_NEEDS_REFUND") {
+        return reply.status(409).send({
+          error: "Order expired before payment completed; payment recorded for automatic refund",
+        });
+      }
+
+      return reply.send({
+        reconciled: settled.status === "SETTLED",
+        alreadySettled: settled.status === "ALREADY_SETTLED",
+        orderStatus: settled.orderStatus,
+        dailyTokenNo: settled.dailyTokenNo,
+        pickupPin: order.customerId === req.auth!.userId ? settled.pickupPin : undefined,
+      });
+    },
+  );
 
   // GET /orders/:id — Customer (with pickupPin) or Shop Owner / Admin (without pickupPin)
   app.get("/orders/:id", { preHandler: [requireAuth] }, async (req, reply) => {
